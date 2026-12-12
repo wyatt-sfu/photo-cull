@@ -14,7 +14,7 @@ photo-cull
 
 Choose **Open Folder** and use the left and right arrow keys or the **Previous** and **Next** buttons to browse. The viewer shows each JPEG with both filenames. Open the skipped count to see incomplete and ambiguous groups.
 
-Press **Delete** or click **Move Pair to Trash** to send the JPEG and RAW directly to system Trash as separate items. On Windows the button is **Move Pair to Recycle Bin**. The macOS app supports the writable local APFS data volume.
+Press **D** or **Delete**, or click **Move Pair to Trash**, to send the JPEG and RAW directly to system Trash as separate items. On Windows the button is **Move Pair to Recycle Bin**. The macOS app supports the writable local APFS data volume.
 
 ## Recover a pair
 

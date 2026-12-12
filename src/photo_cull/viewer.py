@@ -152,7 +152,7 @@ class ViewerWindow(QWidget):
         self._right.activated.connect(self.next.click)
         self._open = QShortcut(QKeySequence(QKeySequence.StandardKey.Open), self)
         self._open.activated.connect(self.open_button.click)
-        delete_keys = [QKeySequence(Qt.Key.Key_Delete)]
+        delete_keys = [QKeySequence(Qt.Key.Key_Delete), QKeySequence(Qt.Key.Key_D)]
         if sys.platform == "darwin":
             delete_keys.append(QKeySequence(Qt.Key.Key_Backspace))
         self._delete_shortcut = QShortcut(self)
