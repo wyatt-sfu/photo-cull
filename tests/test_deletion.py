@@ -55,6 +55,34 @@ def test_trash_failure_reports_file_and_keeps_completed_moves(pair_and_trash, fa
     assert not list(pair.jpeg.path.parent.glob('.photo-cull*'))
 
 
+def test_delete_leaves_both_paths_alone_if_raw_was_replaced(pair_and_trash):
+    pair, trash = pair_and_trash
+    raw = pair.raw.path
+    raw.rename(raw.with_name('original.arw'))
+    raw.write_bytes(b'replacement')
+
+    with pytest.raises(OSError, match='photo.arw changed'):
+        deletion.delete_pair(pair, trash=lambda path: move_to_trash(path, trash))
+
+    assert pair.jpeg.path.read_bytes() == b'photo.jpg'
+    assert raw.read_bytes() == b'replacement'
+    assert not list(trash.iterdir())
+
+
+def test_undo_refuses_a_replacement_folder(pair_and_trash):
+    pair, trash = pair_and_trash
+    deleted = deletion.delete_pair(pair, trash=lambda path: move_to_trash(path, trash))
+    original = deleted.folder.with_name('original')
+    deleted.folder.rename(original)
+    deleted.folder.mkdir()
+
+    with pytest.raises(OSError, match='original photo folder has changed'):
+        deletion.undo_delete(deleted)
+
+    assert not list(deleted.folder.iterdir())
+    assert {p.name for p in trash.iterdir()} == {'photo.jpg', 'photo.arw'}
+
+
 @pytest.mark.parametrize('obstacle', ['occupied', 'missing'])
 def test_undo_checks_both_files_before_restoring(pair_and_trash, obstacle):
     pair, trash = pair_and_trash

@@ -61,6 +61,15 @@ def test_preview_applies_exif_orientation_within_viewport(qt_app, tmp_path):
     assert preview.size() == QSize(50, 80)
 
 
+def test_thin_jpeg_preview_keeps_one_pixel_on_short_axis(qt_app, tmp_path):
+    path = tmp_path / "thin.jpg"
+    image = QImage(1, 2000, QImage.Format.Format_RGB32)
+    image.fill(QColor("teal"))
+    assert image.save(str(path))
+
+    assert load_preview(path, QSize(100, 60)).size() == QSize(1, 60)
+
+
 def test_navigates_large_folder_and_skips_corrupt_preview(window, tmp_path, monkeypatch):
     make_pair(tmp_path, "IMG_1")
     make_pair(tmp_path, "IMG_3")
@@ -201,7 +210,7 @@ def test_delete_key_button_and_repeat_keep_selection_in_sync(window, tmp_path, m
         wait_until(window.delete_button.isEnabled)
         QTest.keyClick(window, Qt.Key.Key_Right)
         wait_until(window.delete_button.isEnabled)
-        QTest.keyClick(window, Qt.Key.Key_Delete)
+        QTest.keyClick(window, Qt.Key.Key_D)
         wait_until(started.is_set)
         assert window.jpeg_label.text().endswith("IMG_2.jpg")
         assert not window.open_button.isEnabled()
@@ -267,3 +276,21 @@ def test_u_restores_only_the_latest_pair_and_selects_it(window, tmp_path, monkey
     assert not window.undo_button.isEnabled()
     QTest.keyClick(window, Qt.Key.Key_U)
     assert {path.name for path in trash.iterdir()} == {"IMG_1.jpg", "IMG_1.arw"}
+
+
+def test_backend_exception_does_not_leave_viewer_busy(window, tmp_path, monkeypatch):
+    make_pair(tmp_path, "photo")
+
+    def fail(_):
+        raise RuntimeError("Trash backend failed")
+
+    monkeypatch.setattr(viewer, "trash_unavailable_reason", lambda _: None)
+    monkeypatch.setattr(viewer, "delete_pair", fail)
+    window.open_folder(tmp_path)
+    wait_until(window.delete_button.isEnabled)
+
+    QTest.keyClick(window, Qt.Key.Key_D)
+
+    wait_until(lambda: window.delete_button.isEnabled() and window.status.text() == "Trash backend failed")
+    assert window.open_button.isEnabled()
+    assert window.position.text() == "1 of 1"

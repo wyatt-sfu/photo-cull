@@ -22,11 +22,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .deletion import (
-    DeletedPair, delete_pair, undo_delete,
-)
-from .filesystem import TRASH_NAME, trash_restore_directory, trash_unavailable_reason
-from .preview import load_preview
+from .deletion import DeletedPair, delete_pair, undo_delete
+from .filesystem import TRASH_NAME, trash_unavailable_reason
+from .preview import fit_size, load_preview
 from .scanner import PhotoPair, ScanResult, scan_folder
 
 
@@ -54,7 +52,7 @@ class BackgroundWork(QRunnable):
     def run(self) -> None:
         try:
             result = self.operation()
-        except OSError as error:
+        except Exception as error:
             self.signals.finished.emit(self.request, error)
         else:
             self.signals.finished.emit(self.request, result)
@@ -96,8 +94,8 @@ class PreviewLabel(QLabel):
         if self._source.isNull():
             return
         pixmap = self._source.scaled(
-            self.pixel_size(),
-            Qt.AspectRatioMode.KeepAspectRatio,
+            fit_size(self._source.size(), self.pixel_size()),
+            Qt.AspectRatioMode.IgnoreAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
         pixmap.setDevicePixelRatio(self.devicePixelRatioF())
@@ -234,19 +232,19 @@ class ViewerWindow(QWidget):
         self._scan_pool.start(work)
 
     @Slot(int, object)
-    def _scan_finished(self, request: int, result: FolderReview | OSError) -> None:
+    def _scan_finished(self, request: int, result: FolderReview | Exception) -> None:
         if request != self._scan_request:
             return
         selection = self._selection_after_scan
         self._selection_after_scan = None
-        if isinstance(result, OSError):
+        if isinstance(result, Exception):
             self.preview.show_message(f"Could not scan this folder.\n{result}")
             return
         self._scan = result.scan
         if selection is not None:
             self._index = next((i for i, pair in enumerate(result.scan.pairs) if pair == selection), 0)
         self._deletion_block = result.deletion_block
-        if result.deletion_block is not None:
+        if result.deletion_block is not None and not self.status.text():
             self._set_status(result.deletion_block)
         self._show_pair()
         if not result.scan.pairs:
@@ -302,7 +300,7 @@ class ViewerWindow(QWidget):
         )
         self.delete_button.setEnabled(can_delete)
         self._delete_shortcut.setEnabled(can_delete)
-        can_undo = idle and self._last_deleted is not None
+        can_undo = idle and self._last_deleted is not None and self._last_deleted.can_undo
         self.undo_button.setEnabled(can_undo)
         self._undo_shortcut.setEnabled(can_undo)
 
@@ -328,10 +326,10 @@ class ViewerWindow(QWidget):
             self._request_preview(pair.jpeg.path)
 
     @Slot(int, object)
-    def _preview_finished(self, request: int, result: QImage | OSError) -> None:
+    def _preview_finished(self, request: int, result: QImage | Exception) -> None:
         if request != self._preview_request:
             return
-        if isinstance(result, OSError):
+        if isinstance(result, Exception):
             self.preview.show_message(f"Could not preview this JPEG.\n{result}")
         else:
             self.preview.show_image(result)
@@ -360,12 +358,12 @@ class ViewerWindow(QWidget):
         self._set_status(status)
 
     @Slot(int, object)
-    def _delete_finished(self, request: int, result: DeletedPair | OSError) -> None:
+    def _delete_finished(self, request: int, result: DeletedPair | Exception) -> None:
         if request != self._scan_request:
             return
         self._file_action_pending = False
         self._update_controls()
-        if isinstance(result, OSError):
+        if isinstance(result, Exception):
             if self._folder is not None:
                 self.open_folder(self._folder, notice=str(result))
         elif self._scan is not None:
@@ -374,7 +372,7 @@ class ViewerWindow(QWidget):
             self._scan = replace(self._scan, pairs=pairs)
             self._index = min(self._index, max(0, len(pairs) - 1))
             status = f"Moved the JPG and RAW to {TRASH_NAME}."
-            if trash_restore_directory() is not None and all(result.receipts):
+            if result.can_undo:
                 status += " Press U to undo."
             self._set_status(status)
             self._show_pair()
@@ -395,14 +393,17 @@ class ViewerWindow(QWidget):
         self._scan_pool.start(work)
 
     @Slot(int, object)
-    def _undo_finished(self, request: int, result: OSError | None) -> None:
+    def _undo_finished(self, request: int, result: Exception | None) -> None:
         deleted = self._last_deleted
         if request != self._scan_request or deleted is None:
             return
         self._file_action_pending = False
-        if isinstance(result, OSError):
-            self._update_controls()
-            self._set_status(str(result))
+        if isinstance(result, Exception):
+            if self._folder == deleted.folder:
+                self.open_folder(deleted.folder, notice=str(result), selection=self._current_pair())
+            else:
+                self._update_controls()
+                self._set_status(str(result))
         else:
             self._last_deleted = None
             self.open_folder(deleted.folder, notice="Restored the JPG and RAW.", selection=deleted.pair)
