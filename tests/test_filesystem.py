@@ -5,9 +5,9 @@ import pytest
 from photo_cull import filesystem
 
 
-@pytest.mark.parametrize("platform", ["win32", "linux"])
+@pytest.mark.parametrize("platform", ["darwin", "win32", "linux"])
 @pytest.mark.parametrize("read_only", [False, True])
-def test_windows_and_linux_enable_deletion_on_writable_folders(
+def test_deletion_on_writable_volumes(
     tmp_path, monkeypatch, platform, read_only
 ):
     monkeypatch.setattr(filesystem, "sys", SimpleNamespace(platform=platform))
@@ -17,7 +17,7 @@ def test_windows_and_linux_enable_deletion_on_writable_folders(
     )
 
     def statvfs(folder):
-        assert platform == "linux" and folder == tmp_path
+        assert platform in {"darwin", "linux"} and folder == tmp_path
         return SimpleNamespace(f_flag=int(read_only))
 
     monkeypatch.setattr(
@@ -27,6 +27,16 @@ def test_windows_and_linux_enable_deletion_on_writable_folders(
     reason = filesystem.trash_unavailable_reason(tmp_path)
 
     assert reason == ("The selected folder is read-only." if read_only else None)
+
+
+def test_macos_recognizes_external_volume_trash(tmp_path, monkeypatch):
+    monkeypatch.setattr(filesystem, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(filesystem.os, "getuid", lambda: 501, raising=False)
+    card = tmp_path / "SD Card"
+    trashed = card / ".Trashes" / "501" / "photo.jpg"
+
+    assert filesystem.trash_entry(str(trashed)) == (trashed, None)
+    assert filesystem.trash_entry(str(card / ".Trashes" / "502" / "photo.jpg")) is None
 
 
 def test_qt_without_capability_query_can_attempt_trash(tmp_path, monkeypatch):

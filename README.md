@@ -28,5 +28,3 @@ py -3 -m venv .venv
 2. Use **←** and **→** or **Previous** and **Next** to browse pairs.
 3. Press **D** or **Delete** to move both files to Trash or Recycle Bin.
 4. Press **U** or click **Undo Delete** to restore the last pair while the app is open.
-
-On macOS, pair deletion requires a writable folder on the local APFS data volume.

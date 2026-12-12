@@ -29,6 +29,8 @@ def trash_entry(receipt: str) -> tuple[Path, Path | None] | None:
     parent = source.parent
     if parent == trash_restore_directory():
         return source, None
+    if sys.platform == "darwin" and parent.parent.name == ".Trashes" and parent.name == str(os.getuid()):
+        return source, None
     if sys.platform == "win32" and (
         parent.parent.name.casefold() == "$recycle.bin"
         and re.fullmatch(r"S-1(?:-\d+)+", parent.name, re.IGNORECASE)
@@ -131,14 +133,6 @@ def trash_unavailable_reason(folder: Path) -> str | None:
             read_only = bool(os.statvfs(folder).f_flag & os.ST_RDONLY)
         if read_only or not os.access(folder, os.W_OK):
             return "The selected folder is read-only."
-        if sys.platform == "darwin":
-            data_device = Path("/System/Volumes/Data").stat().st_dev
-            if (
-                folder.stat().st_dev != data_device
-                or Path.home().stat().st_dev != data_device
-                or QStorageInfo(str(folder)).fileSystemType() != b"apfs"
-            ):
-                return "Pair deletion is currently available on the Mac’s local APFS data volume."
     except OSError as error:
         return f"Could not check access to {TRASH_NAME}. {error}"
     return None
