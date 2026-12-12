@@ -3,7 +3,7 @@
 import argparse
 from os.path import samestat
 from pathlib import Path
-from stat import S_ISDIR, S_ISREG
+from stat import S_ISREG
 import sys
 from tempfile import mkdtemp
 
@@ -19,23 +19,23 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .deletion import delete_pair, folder_identity
 from .filesystem import TRASH_NAME, move_to_trash
+from .scanner import scan_folder
 from .viewer import ViewerWindow
 
 
 class TrashProbe:
     def __init__(self, parent: Path | None = None) -> None:
         self.folder = Path(mkdtemp(prefix="Photo Cull test ", dir=parent)).resolve()
-        self.staging = self.folder / self.folder.name
-        self.staging.mkdir(mode=0o700)
-        self.jpeg = self.staging / "sample.jpg"
-        raw = self.staging / "sample.dng"
+        self.identity = folder_identity(self.folder)
+        self.jpeg = self.folder / "sample.jpg"
+        raw = self.folder / "sample.dng"
         image = QImage(320, 200, QImage.Format.Format_RGB32)
         image.fill(0xFF286C75)
         if not image.save(str(self.jpeg)):
             raise OSError(f"Could not create a JPEG fixture in {self.folder}.")
         raw.write_bytes(b"Photo Cull disposable RAW placeholder\n")
-        self.staging_identity = self.staging.lstat()
         self.fixtures = {path: path.lstat() for path in (self.jpeg, raw)}
 
     def read_jpeg(self) -> QImage:
@@ -46,15 +46,10 @@ class TrashProbe:
             raise OSError(reader.errorString())
         return image
 
-    def move_to_trash(self) -> str:
-        stage = self.staging.lstat()
-        if (
-            not S_ISDIR(stage.st_mode)
-            or not stage.st_ino
-            or not samestat(self.staging_identity, stage)
-        ):
+    def move_to_trash(self) -> None:
+        if folder_identity(self.folder) != self.identity:
             raise OSError("The original test directory could not be verified.")
-        if set(self.staging.iterdir()) != self.fixtures.keys():
+        if set(self.folder.iterdir()) != self.fixtures.keys():
             raise OSError("The test directory contents have changed.")
         for path, original in self.fixtures.items():
             current = path.lstat()
@@ -67,7 +62,10 @@ class TrashProbe:
             ):
                 raise OSError(f"The test file {path.name} has changed.")
 
-        return move_to_trash(self.staging)
+        pairs = scan_folder(self.folder).pairs
+        if len(pairs) != 1:
+            raise OSError("The generated JPEG/RAW pair could not be verified.")
+        delete_pair(self.folder, self.identity, pairs[0], trash=move_to_trash)
 
 
 class ProbeWindow(QWidget):
@@ -123,16 +121,16 @@ class ProbeWindow(QWidget):
     def trash_fixture(self) -> None:
         self.trash_button.setEnabled(False)
         try:
-            trash_path = self.probe.move_to_trash()
+            self.probe.move_to_trash()
         except OSError as error:
             self.status.setText(
-                f"Trash check failed. {error}\nCheck {self.probe.staging}."
+                f"Trash check failed. {error}\nCheck {self.probe.folder}."
             )
             return
         self.open_button.setEnabled(False)
         self.status.setText(
-            f"Moved {self.probe.staging.name} to Trash or Recycle Bin. "
-            f"Restore that folder to check both files.\n{trash_path}"
+            f"Moved sample.jpg and sample.dng to {TRASH_NAME}. "
+            "Restore both files to the test folder to check them."
         )
 
 

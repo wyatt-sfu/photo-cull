@@ -180,15 +180,15 @@ def test_delete_key_button_and_repeat_keep_selection_in_sync(window, tmp_path, m
     started, release = Event(), Event()
     moved = []
 
-    def move_to_fake_trash(stage):
-        stems = {path.stem for path in stage.iterdir()}
-        if stems == {"IMG_2"}:
+    def move_to_fake_trash(path):
+        if path.name == "IMG_2.jpg":
             started.set()
             if not release.wait(timeout=5):
                 raise OSError("Timed out waiting for the test to release Trash")
-        target = trash / stage.name
-        rename_exclusive(stage, target)
-        moved.extend(sorted(stems))
+        target = trash / path.name
+        rename_exclusive(path, target)
+        if path.suffix == ".arw":
+            moved.append(path.stem)
         return str(target)
 
     monkeypatch.setattr(viewer, "trash_unavailable_reason", lambda _: None)
@@ -233,10 +233,18 @@ def test_reopening_folder_checks_pending_recovery(window, tmp_path, monkeypatch)
     jpeg = tmp_path / "photo.jpg"
     original_jpeg = jpeg.read_bytes()
 
-    def conflict(_stage):
+    trash = tmp_path.parent / f"{tmp_path.name}-trash"
+    trash.mkdir()
+
+    def conflict(path):
+        if path == jpeg:
+            target = trash / path.name
+            rename_exclusive(path, target)
+            return str(target)
         jpeg.write_bytes(b"replacement")
         raise OSError("Trash unavailable")
 
+    monkeypatch.setattr("photo_cull.deletion.trash_rollback_directory", lambda: trash)
     monkeypatch.setattr(viewer, "trash_unavailable_reason", lambda _: None)
     monkeypatch.setattr(
         viewer, "delete_pair",

@@ -12,6 +12,12 @@ from PySide6.QtCore import QFile, QStorageInfo
 TRASH_NAME = "Recycle Bin" if sys.platform == "win32" else "Trash"
 
 
+def trash_rollback_directory() -> Path | None:
+    # The local macOS Trash supports a verified rename back to the original folder.
+    # Use the system restore UI elsewhere to preserve the Trash metadata.
+    return Path.home() / ".Trash" if sys.platform == "darwin" else None
+
+
 def rename_exclusive(source: Path, destination: Path) -> None:
     """Rename on the same volume, failing if any destination entry exists."""
     if sys.platform == "win32":

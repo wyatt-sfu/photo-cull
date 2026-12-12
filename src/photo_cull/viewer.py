@@ -55,7 +55,7 @@ class WorkSignals(QObject):
 
 
 class BackgroundWork(QRunnable):
-    def __init__(self, request: int, operation: Callable[[], FolderReview | QImage | str]) -> None:
+    def __init__(self, request: int, operation: Callable[[], FolderReview | QImage | None]) -> None:
         super().__init__()
         self.request = request
         self.operation = operation
@@ -352,7 +352,7 @@ class ViewerWindow(QWidget):
         self._scan_pool.start(work)
 
     @Slot(int, object)
-    def _delete_finished(self, request: int, result: str | OSError) -> None:
+    def _delete_finished(self, request: int, result: OSError | None) -> None:
         if request != self._scan_request:
             return
         self._delete_pending = False
@@ -368,7 +368,7 @@ class ViewerWindow(QWidget):
             pairs = self._scan.pairs[: self._index] + self._scan.pairs[self._index + 1 :]
             self._scan = replace(self._scan, pairs=pairs)
             self._index = min(self._index, max(0, len(pairs) - 1))
-            self._set_status(f"Moved the pair to {TRASH_NAME} in {result}.")
+            self._set_status(f"Moved the JPG and RAW to {TRASH_NAME}.")
             self._show_pair()
             if not pairs:
                 self.preview.show_message("No pairs left in this review.")

@@ -25,7 +25,7 @@ def test_trash_rejection_preserves_both_fixtures(qt_app, tmp_path, monkeypatch):
 
     class FailedTrash:
         def __init__(self, path):
-            assert path == str(probe.staging)
+            assert path == str(probe.jpeg)
 
         def moveToTrash(self):
             return False
@@ -41,7 +41,7 @@ def test_trash_rejection_preserves_both_fixtures(qt_app, tmp_path, monkeypatch):
 
 def test_refuses_to_trash_added_files(qt_app, tmp_path):
     probe = app.TrashProbe(tmp_path)
-    extra = probe.staging / "unrelated.txt"
+    extra = probe.folder / "unrelated.txt"
     extra.write_text("Keep me", encoding="utf-8")
 
     with pytest.raises(OSError, match="contents have changed"):

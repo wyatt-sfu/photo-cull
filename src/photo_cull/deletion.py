@@ -1,7 +1,7 @@
-"""Stage, trash, and recover a JPEG/RAW pair using a durable folder journal."""
+"""Move each original to system Trash and journal the pair for recovery."""
 
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import os
@@ -13,7 +13,9 @@ from uuid import uuid4
 
 from PySide6.QtCore import QLockFile
 
-from .filesystem import TRASH_NAME, move_to_trash, rename_exclusive, trash_unavailable_reason
+from .filesystem import (
+    TRASH_NAME, move_to_trash, rename_exclusive, trash_rollback_directory, trash_unavailable_reason,
+)
 from .scanner import FileRecord, JPEG_EXTENSIONS, PhotoPair, RAW_EXTENSIONS, scan_folder
 
 
@@ -31,10 +33,19 @@ class RecoveryRequired(OSError):
 
 @dataclass(frozen=True)
 class Transaction:
+    """A recovery journal created by the previous staging-directory workflow."""
+
     journal: Path
     stage: Path
     stage_inode: int
     files: tuple[FileRecord, FileRecord]
+
+
+@dataclass(frozen=True)
+class DirectTransaction:
+    journal: Path
+    files: tuple[FileRecord, FileRecord]
+    receipts: dict[str, str]
 
 
 def _lstat(path: Path) -> os.stat_result | None:
@@ -99,13 +110,13 @@ def _matches(record: FileRecord, info: os.stat_result | None) -> bool:
     ) == (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
 
 
-def _write_journal(transaction: Transaction, folder_inode: int) -> None:
+def _write_journal(transaction: DirectTransaction, folder_inode: int, *, update: bool = False) -> None:
     folder = transaction.journal.parent
     data = {
-        "version": 1,
+        "version": 2,
         "folder_inode": folder_inode,
-        "stage_inode": transaction.stage_inode,
         "files": [[f.path.name, f.inode, f.size, f.modified_ns] for f in transaction.files],
+        "receipts": transaction.receipts,
     }
     descriptor, temporary_name = mkstemp(dir=folder, prefix=".photo-cull-")
     temp = Path(temporary_name)
@@ -114,13 +125,16 @@ def _write_journal(transaction: Transaction, folder_inode: int) -> None:
             json.dump(data, output)
             output.flush()
             os.fsync(output.fileno())
-        rename_exclusive(temp, transaction.journal)
+        if update:
+            os.replace(temp, transaction.journal)
+        else:
+            rename_exclusive(temp, transaction.journal)
         _sync_folder(folder)
     finally:
         temp.unlink(missing_ok=True)
 
 
-def _read_journal(journal: Path, expected: tuple[int, int]) -> Transaction:
+def _read_journal(journal: Path, expected: tuple[int, int]) -> Transaction | DirectTransaction:
     match = JOURNAL_NAME.fullmatch(journal.name)
     assert match is not None
     stage = journal.parent / f"Photo Cull {match[1]}"
@@ -132,11 +146,8 @@ def _read_journal(journal: Path, expected: tuple[int, int]) -> Transaction:
             if not os.path.samestat(info, os.fstat(source.fileno())):
                 raise ValueError("Recovery file changed while it was being opened")
             data = json.loads(source.read(65537))
-        if data["version"] != 1 or data["folder_inode"] != expected[1]:
+        if data["version"] not in (1, 2) or data["folder_inode"] != expected[1]:
             raise ValueError("Recovery file version or folder identity does not match")
-        stage_inode = data["stage_inode"]
-        if type(stage_inode) is not int or stage_inode <= 0:
-            raise ValueError("Staging directory identity is invalid")
 
         records = []
         for name, inode, size, modified_ns in data["files"]:
@@ -155,8 +166,20 @@ def _read_journal(journal: Path, expected: tuple[int, int]) -> Transaction:
             or raw.path.suffix[1:].lower() not in RAW_EXTENSIONS
         ):
             raise ValueError("Recovery file does not describe a JPEG/RAW pair")
+        if data["version"] == 2:
+            receipts = data["receipts"]
+            names = (jpeg.path.name, raw.path.name)
+            if (
+                not isinstance(receipts, dict) or set(receipts) != set(names[:len(receipts)])
+                or any(not isinstance(path, str) or "\x00" in path for path in receipts.values())
+            ):
+                raise ValueError("Invalid Trash receipts in recovery file")
+            return DirectTransaction(journal, (jpeg, raw), receipts)
+        stage_inode = data["stage_inode"]
+        if type(stage_inode) is not int or stage_inode <= 0:
+            raise ValueError("Staging directory identity is invalid")
     except (OSError, ValueError, TypeError, KeyError) as error:
-        raise RecoveryRequired(f"Check {journal} and {stage} manually. {error}") from error
+        raise RecoveryRequired(f"Check the recovery journal {journal} manually. {error}") from error
     return Transaction(journal, stage, stage_inode, (jpeg, raw))
 
 
@@ -215,13 +238,68 @@ def _restore(transaction: Transaction, expected: tuple[int, int], move: Move) ->
     _sync_folder(folder)
 
 
+def _clear_journal(journal: Path) -> None:
+    _sync_folder(journal.parent)
+    journal.unlink()
+    _sync_folder(journal.parent)
+
+
+def _restore_direct(transaction: DirectTransaction, expected: tuple[int, int]) -> None:
+    folder = transaction.journal.parent
+    trash_root = trash_rollback_directory()
+    issues = []
+    for record in transaction.files:
+        _check_folder(folder, expected)
+        original = _lstat(record.path)
+        if _matches(record, original):
+            continue
+        name = record.path.name
+        if original is not None:
+            issues.append(
+                f"{record.path} is occupied. Move the replacement aside before restoring {name} from {TRASH_NAME}."
+            )
+            continue
+
+        receipt = transaction.receipts.get(name)
+        trashed = Path(receipt) if receipt else None
+        try:
+            if trash_root is not None and trashed is not None and trashed.parent == trash_root:
+                root_info = _lstat(trash_root)
+                if (
+                    root_info is not None and stat.S_ISDIR(root_info.st_mode)
+                    and _matches(record, _lstat(trashed))
+                ):
+                    rename_exclusive(trashed, record.path)
+                    if _matches(record, _lstat(record.path)):
+                        continue
+        except OSError:
+            # Finder or the OS may deny direct access even when its restore UI works.
+            pass
+        trash_name = trashed.name if trashed is not None and trash_root == trashed.parent else name
+        issues.append(f"Restore {trash_name} from {TRASH_NAME} to {record.path}, then reopen the folder.")
+
+    if issues:
+        raise RecoveryRequired("\n".join(issues))
+    _check_folder(folder, expected)
+    if any(not _matches(record, _lstat(record.path)) for record in transaction.files):
+        raise RecoveryRequired(f"The original files changed. Reopen {folder} to check recovery.")
+    _clear_journal(transaction.journal)
+
+
 def recover_folder(folder: Path, expected: tuple[int, int]) -> None:
     """Restore journaled pairs before displaying the review queue."""
     if not _pending(folder):
         return
     with _folder_lock(folder, expected):
         for journal in _pending(folder):
-            _restore(_read_journal(journal, expected), expected, rename_exclusive)
+            transaction = _read_journal(journal, expected)
+            if isinstance(transaction, Transaction):
+                _restore(transaction, expected, rename_exclusive)
+            elif len(transaction.receipts) == 2 and all(_lstat(f.path) is None for f in transaction.files):
+                # Both Trash calls completed before the app could remove the journal.
+                _clear_journal(transaction.journal)
+            else:
+                _restore_direct(transaction, expected)
 
 
 def delete_pair(
@@ -229,10 +307,9 @@ def delete_pair(
     expected: tuple[int, int],
     pair: PhotoPair,
     *,
-    move: Move = rename_exclusive,
     trash: Callable[[Path], str] | None = None,
-) -> str:
-    """Move both originals to Trash together or attempt to put both back."""
+) -> None:
+    """Send both original files directly to Trash, one system move per file."""
     if trash is None:
         reason = trash_unavailable_reason(folder)
         if reason is not None:
@@ -252,41 +329,31 @@ def delete_pair(
         if not still_paired or any(f.device != expected[0] or not f.inode for f in files):
             raise StalePairError("The files changed or no longer form a unique, verifiable pair.")
 
-        token = uuid4().hex
-        stage = folder / f"Photo Cull {token}"
-        journal = folder / f".photo-cull-{token}.json"
-        stage.mkdir(mode=0o700)
+        journal = folder / f".photo-cull-{uuid4().hex}.json"
+        transaction = DirectTransaction(journal, files, {})
         try:
-            transaction = Transaction(journal, stage, folder_identity(stage)[1], files)
             _write_journal(transaction, expected[1])
         except OSError as error:
             if _lstat(journal) is not None:
-                raise RecoveryRequired(f"Reopen the folder to recover {stage}. {error}") from error
-            with suppress(OSError):
-                stage.rmdir()
+                raise RecoveryRequired(f"Reopen the folder to check recovery. {error}") from error
             raise
 
         try:
             for record in files:
                 _check_folder(folder, expected)
-                if not _stage_present(transaction) or not _matches(record, _lstat(record.path)):
-                    raise StalePairError(f"The staging directory or {record.path.name} changed.")
-                move(record.path, stage / record.path.name)
+                if not _matches(record, _lstat(record.path)):
+                    raise StalePairError(f"{record.path.name} changed before the move.")
+                receipt = trash(record.path)
+                if _lstat(record.path) is not None:
+                    raise OSError(f"{TRASH_NAME} did not move {record.path.name}.")
+                transaction.receipts[record.path.name] = receipt
+                _write_journal(transaction, expected[1], update=True)
             _check_folder(folder, expected)
-            if not _stage_present(transaction) or set(stage.iterdir()) != {stage / f.path.name for f in files}:
-                raise RecoveryRequired(f"Unexpected contents in {stage}.")
-            if any(not _matches(record, _lstat(stage / record.path.name)) for record in files):
-                raise RecoveryRequired(f"Could not verify both originals in {stage}.")
             if any(_lstat(record.path) is not None for record in files):
-                raise RecoveryRequired("An original path was occupied during staging.")
-            _sync_folder(stage)
-            _sync_folder(folder)
-            trash(stage)
-            if _lstat(stage) is not None:
-                raise OSError(f"{TRASH_NAME} did not move {stage}.")
+                raise RecoveryRequired("An original path was occupied during the move.")
         except OSError as error:
             try:
-                _restore(transaction, expected, move)
+                _restore_direct(transaction, expected)
             except OSError as recovery_error:
                 raise RecoveryRequired(f"{error}\n{recovery_error}") from error
             if isinstance(error, StalePairError):
@@ -296,10 +363,8 @@ def delete_pair(
             ) from error
 
         try:
-            journal.unlink()
-            _sync_folder(folder)
+            _clear_journal(journal)
         except OSError as error:
             raise RecoveryRequired(
-                f"The pair moved to {TRASH_NAME} but cleanup failed. Check {stage.name} in {TRASH_NAME}. {error}"
+                f"Both files moved to {TRASH_NAME} but cleanup failed. Reopen the folder. {error}"
             ) from error
-        return stage.name
