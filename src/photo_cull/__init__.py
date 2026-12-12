@@ -1,0 +1,1 @@
+"""Photo Cull desktop application."""
