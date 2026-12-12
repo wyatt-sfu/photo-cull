@@ -22,8 +22,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .deletion import RecoveryRequired, StalePairError, delete_pair, folder_identity, recover_folder
-from .filesystem import TRASH_NAME, trash_unavailable_reason
+from .deletion import (
+    DeletedPair, RecoveryRequired, StalePairError, delete_pair, folder_identity, recover_folder, undo_delete,
+)
+from .filesystem import TRASH_NAME, trash_rollback_directory, trash_unavailable_reason
 from .preview import load_preview
 from .scanner import PhotoPair, ScanResult, scan_folder
 
@@ -55,7 +57,7 @@ class WorkSignals(QObject):
 
 
 class BackgroundWork(QRunnable):
-    def __init__(self, request: int, operation: Callable[[], FolderReview | QImage | None]) -> None:
+    def __init__(self, request: int, operation: Callable[[], FolderReview | QImage | DeletedPair | None]) -> None:
         super().__init__()
         self.request = request
         self.operation = operation
@@ -127,7 +129,9 @@ class ViewerWindow(QWidget):
         self._preview_request = 0
         self._requested_size = QSize()
         self._preview_ready = False
-        self._delete_pending = False
+        self._file_action_pending = False
+        self._last_deleted: DeletedPair | None = None
+        self._selection_after_scan: PhotoPair | None = None
         self._deletion_block: str | None = None
         self._picker_open = False
         self._scan_pool = QThreadPool(self)
@@ -151,6 +155,9 @@ class ViewerWindow(QWidget):
         self.next.clicked.connect(lambda: self._navigate(1))
         self.delete_button = QPushButton(f"Move Pair to {TRASH_NAME}")
         self.delete_button.clicked.connect(self._delete_current_pair)
+        self.undo_button = QPushButton("Undo Delete")
+        self.undo_button.setToolTip("Restore the last deleted pair (U)")
+        self.undo_button.clicked.connect(self._undo_last_delete)
 
         self._left = QShortcut(QKeySequence(Qt.Key.Key_Left), self)
         self._left.activated.connect(self.previous.click)
@@ -165,6 +172,9 @@ class ViewerWindow(QWidget):
         self._delete_shortcut.setKeys(delete_keys)
         self._delete_shortcut.setAutoRepeat(False)
         self._delete_shortcut.activated.connect(self._delete_current_pair)
+        self._undo_shortcut = QShortcut(QKeySequence(Qt.Key.Key_U), self)
+        self._undo_shortcut.setAutoRepeat(False)
+        self._undo_shortcut.activated.connect(self._undo_last_delete)
 
         header = QHBoxLayout()
         header.addWidget(self.open_button)
@@ -175,6 +185,7 @@ class ViewerWindow(QWidget):
         footer.addStretch()
         footer.addWidget(self.previous)
         footer.addWidget(self.next)
+        footer.addWidget(self.undo_button)
         footer.addWidget(self.delete_button)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
@@ -204,7 +215,7 @@ class ViewerWindow(QWidget):
 
     @Slot()
     def choose_folder(self) -> None:
-        if self._delete_pending:
+        if self._file_action_pending:
             return
         start = str(self._folder) if self._folder is not None else str(Path.home())
         self._picker_open = True
@@ -215,8 +226,8 @@ class ViewerWindow(QWidget):
         if selected:
             self.open_folder(Path(selected))
 
-    def open_folder(self, folder: Path, *, notice: str = "") -> None:
-        if self._delete_pending:
+    def open_folder(self, folder: Path, *, notice: str = "", selection: PhotoPair | None = None) -> None:
+        if self._file_action_pending:
             return
         folder = folder.absolute()
         self._folder = folder
@@ -226,6 +237,7 @@ class ViewerWindow(QWidget):
         self.folder_label.setText(str(folder))
         self._scan = None
         self._index = 0
+        self._selection_after_scan = selection
         self._show_pair()
         self.preview.show_message("Scanning folder…")
 
@@ -239,10 +251,14 @@ class ViewerWindow(QWidget):
     def _scan_finished(self, request: int, result: FolderReview | OSError) -> None:
         if request != self._scan_request:
             return
+        selection = self._selection_after_scan
+        self._selection_after_scan = None
         if isinstance(result, OSError):
             self.preview.show_message(f"Could not scan this folder.\n{result}")
             return
         self._scan = result.scan
+        if selection is not None:
+            self._index = next((i for i, pair in enumerate(result.scan.pairs) if pair == selection), 0)
         self._folder_identity = result.identity
         self._deletion_block = result.deletion_block
         if result.deletion_block is not None:
@@ -258,7 +274,7 @@ class ViewerWindow(QWidget):
 
     def _navigate(self, offset: int) -> None:
         if (
-            not self._delete_pending and self._scan is not None
+            not self._file_action_pending and self._scan is not None
             and 0 <= self._index + offset < len(self._scan.pairs)
         ):
             self._index += offset
@@ -290,16 +306,20 @@ class ViewerWindow(QWidget):
 
     def _update_controls(self) -> None:
         total = len(self._scan.pairs) if self._scan is not None else 0
-        self.open_button.setEnabled(not self._delete_pending)
-        self.previous.setEnabled(not self._delete_pending and self._index > 0)
-        self.next.setEnabled(not self._delete_pending and self._index + 1 < total)
-        self.skipped.setEnabled(not self._delete_pending)
+        idle = not self._file_action_pending
+        self.open_button.setEnabled(idle)
+        self.previous.setEnabled(idle and self._index > 0)
+        self.next.setEnabled(idle and self._index + 1 < total)
+        self.skipped.setEnabled(idle)
         can_delete = (
-            not self._delete_pending and self._preview_ready
+            idle and self._preview_ready
             and self._folder_identity is not None and self._deletion_block is None
         )
         self.delete_button.setEnabled(can_delete)
         self._delete_shortcut.setEnabled(can_delete)
+        can_undo = idle and self._last_deleted is not None
+        self.undo_button.setEnabled(can_undo)
+        self._undo_shortcut.setEnabled(can_undo)
 
     def _set_status(self, message: str) -> None:
         self.status.setText(message)
@@ -319,7 +339,7 @@ class ViewerWindow(QWidget):
     @Slot()
     def _refresh_preview_size(self) -> None:
         pair = self._current_pair()
-        if not self._delete_pending and pair is not None and self.preview.pixel_size() != self._requested_size:
+        if not self._file_action_pending and pair is not None and self.preview.pixel_size() != self._requested_size:
             self._request_preview(pair.jpeg.path)
 
     @Slot(int, object)
@@ -343,19 +363,22 @@ class ViewerWindow(QWidget):
         pair, folder, identity = self._current_pair(), self._folder, self._folder_identity
         if pair is None or folder is None or identity is None:
             return
-        self._delete_pending = True
-        self._resize_timer.stop()
-        self._update_controls()
-        self._set_status(f"Moving pair to {TRASH_NAME}…")
+        self._start_file_action(f"Moving pair to {TRASH_NAME}…")
         work = BackgroundWork(self._scan_request, lambda: delete_pair(folder, identity, pair))
         work.signals.finished.connect(self._delete_finished, Qt.ConnectionType.QueuedConnection)
         self._scan_pool.start(work)
 
+    def _start_file_action(self, status: str) -> None:
+        self._file_action_pending = True
+        self._resize_timer.stop()
+        self._update_controls()
+        self._set_status(status)
+
     @Slot(int, object)
-    def _delete_finished(self, request: int, result: OSError | None) -> None:
+    def _delete_finished(self, request: int, result: DeletedPair | OSError) -> None:
         if request != self._scan_request:
             return
-        self._delete_pending = False
+        self._file_action_pending = False
         self._update_controls()
         if isinstance(result, StalePairError) and self._folder is not None:
             self.open_folder(self._folder, notice=f"{result} Review the updated folder before retrying.")
@@ -365,16 +388,48 @@ class ViewerWindow(QWidget):
                 self._update_controls()
             self._set_status(str(result))
         elif self._scan is not None:
+            self._last_deleted = result
             pairs = self._scan.pairs[: self._index] + self._scan.pairs[self._index + 1 :]
             self._scan = replace(self._scan, pairs=pairs)
             self._index = min(self._index, max(0, len(pairs) - 1))
-            self._set_status(f"Moved the JPG and RAW to {TRASH_NAME}.")
+            status = f"Moved the JPG and RAW to {TRASH_NAME}."
+            if trash_rollback_directory() is not None and all(result.receipts):
+                status += " Press U to undo."
+            self._set_status(status)
             self._show_pair()
             if not pairs:
                 self.preview.show_message("No pairs left in this review.")
 
+    @Slot()
+    def _undo_last_delete(self) -> None:
+        deleted = self._last_deleted
+        if (
+            deleted is None or not self.undo_button.isEnabled() or self._picker_open
+            or QApplication.activeModalWidget() is not None
+        ):
+            return
+        self._start_file_action("Restoring the last deleted pair…")
+        work = BackgroundWork(self._scan_request, lambda: undo_delete(deleted))
+        work.signals.finished.connect(self._undo_finished, Qt.ConnectionType.QueuedConnection)
+        self._scan_pool.start(work)
+
+    @Slot(int, object)
+    def _undo_finished(self, request: int, result: OSError | None) -> None:
+        deleted = self._last_deleted
+        if request != self._scan_request or deleted is None:
+            return
+        self._file_action_pending = False
+        if isinstance(result, OSError):
+            if isinstance(result, RecoveryRequired) and self._folder == deleted.folder:
+                self._deletion_block = str(result)
+            self._update_controls()
+            self._set_status(str(result))
+        else:
+            self._last_deleted = None
+            self.open_folder(deleted.folder, notice="Restored the JPG and RAW.", selection=deleted.pair)
+
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self._delete_pending:
+        if self._file_action_pending:
             event.ignore()
         else:
             super().closeEvent(event)

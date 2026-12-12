@@ -46,6 +46,18 @@ class DirectTransaction:
     journal: Path
     files: tuple[FileRecord, FileRecord]
     receipts: dict[str, str]
+    restoring: bool = False
+
+
+@dataclass(frozen=True)
+class DeletedPair:
+    pair: PhotoPair
+    folder_identity: tuple[int, int]
+    receipts: tuple[str, str]
+
+    @property
+    def folder(self) -> Path:
+        return self.pair.jpeg.path.parent
 
 
 def _lstat(path: Path) -> os.stat_result | None:
@@ -117,6 +129,7 @@ def _write_journal(transaction: DirectTransaction, folder_inode: int, *, update:
         "folder_inode": folder_inode,
         "files": [[f.path.name, f.inode, f.size, f.modified_ns] for f in transaction.files],
         "receipts": transaction.receipts,
+        "restoring": transaction.restoring,
     }
     descriptor, temporary_name = mkstemp(dir=folder, prefix=".photo-cull-")
     temp = Path(temporary_name)
@@ -168,13 +181,15 @@ def _read_journal(journal: Path, expected: tuple[int, int]) -> Transaction | Dir
             raise ValueError("Recovery file does not describe a JPEG/RAW pair")
         if data["version"] == 2:
             receipts = data["receipts"]
+            restoring = data.get("restoring", False)
             names = (jpeg.path.name, raw.path.name)
             if (
                 not isinstance(receipts, dict) or set(receipts) != set(names[:len(receipts)])
                 or any(not isinstance(path, str) or "\x00" in path for path in receipts.values())
+                or not isinstance(restoring, bool) or (restoring and len(receipts) != 2)
             ):
                 raise ValueError("Invalid Trash receipts in recovery file")
-            return DirectTransaction(journal, (jpeg, raw), receipts)
+            return DirectTransaction(journal, (jpeg, raw), receipts, restoring)
         stage_inode = data["stage_inode"]
         if type(stage_inode) is not int or stage_inode <= 0:
             raise ValueError("Staging directory identity is invalid")
@@ -244,6 +259,19 @@ def _clear_journal(journal: Path) -> None:
     _sync_folder(journal.parent)
 
 
+def _verified_trash_path(record: FileRecord, receipt: str | None) -> Path | None:
+    root = trash_rollback_directory()
+    if root is None or not receipt:
+        return None
+    trashed = Path(receipt)
+    if trashed.parent != root:
+        return None
+    root_info = _lstat(root)
+    if root_info is not None and stat.S_ISDIR(root_info.st_mode) and _matches(record, _lstat(trashed)):
+        return trashed
+    return None
+
+
 def _restore_direct(transaction: DirectTransaction, expected: tuple[int, int]) -> None:
     folder = transaction.journal.parent
     trash_root = trash_rollback_directory()
@@ -261,21 +289,17 @@ def _restore_direct(transaction: DirectTransaction, expected: tuple[int, int]) -
             continue
 
         receipt = transaction.receipts.get(name)
-        trashed = Path(receipt) if receipt else None
         try:
-            if trash_root is not None and trashed is not None and trashed.parent == trash_root:
-                root_info = _lstat(trash_root)
-                if (
-                    root_info is not None and stat.S_ISDIR(root_info.st_mode)
-                    and _matches(record, _lstat(trashed))
-                ):
-                    rename_exclusive(trashed, record.path)
-                    if _matches(record, _lstat(record.path)):
-                        continue
+            trashed = _verified_trash_path(record, receipt)
+            if trashed is not None:
+                rename_exclusive(trashed, record.path)
+                if _matches(record, _lstat(record.path)):
+                    continue
         except OSError:
             # Finder or the OS may deny direct access even when its restore UI works.
             pass
-        trash_name = trashed.name if trashed is not None and trash_root == trashed.parent else name
+        reported = Path(receipt) if receipt else None
+        trash_name = reported.name if reported is not None and trash_root == reported.parent else name
         issues.append(f"Restore {trash_name} from {TRASH_NAME} to {record.path}, then reopen the folder.")
 
     if issues:
@@ -295,7 +319,10 @@ def recover_folder(folder: Path, expected: tuple[int, int]) -> None:
             transaction = _read_journal(journal, expected)
             if isinstance(transaction, Transaction):
                 _restore(transaction, expected, rename_exclusive)
-            elif len(transaction.receipts) == 2 and all(_lstat(f.path) is None for f in transaction.files):
+            elif (
+                not transaction.restoring and len(transaction.receipts) == 2
+                and all(_lstat(f.path) is None for f in transaction.files)
+            ):
                 # Both Trash calls completed before the app could remove the journal.
                 _clear_journal(transaction.journal)
             else:
@@ -308,7 +335,7 @@ def delete_pair(
     pair: PhotoPair,
     *,
     trash: Callable[[Path], str] | None = None,
-) -> None:
+) -> DeletedPair:
     """Send both original files directly to Trash, one system move per file."""
     if trash is None:
         reason = trash_unavailable_reason(folder)
@@ -368,3 +395,46 @@ def delete_pair(
             raise RecoveryRequired(
                 f"Both files moved to {TRASH_NAME} but cleanup failed. Reopen the folder. {error}"
             ) from error
+        return DeletedPair(pair, expected, (
+            transaction.receipts[pair.jpeg.path.name], transaction.receipts[pair.raw.path.name]
+        ))
+
+
+def undo_delete(deleted: DeletedPair) -> None:
+    """Restore the exact originals represented by a successful pair deletion."""
+    folder, expected = deleted.folder, deleted.folder_identity
+    files = (deleted.pair.jpeg, deleted.pair.raw)
+    receipts = {record.path.name: receipt for record, receipt in zip(files, deleted.receipts, strict=True)}
+    with _folder_lock(folder, expected):
+        if _pending(folder):
+            raise RecoveryRequired("A pair still needs recovery. Reopen the folder to check it.")
+
+        needs_restore = False
+        for record in files:
+            original = _lstat(record.path)
+            if _matches(record, original):
+                continue
+            if original is not None:
+                raise FileExistsError(f"Could not undo deletion. {record.path} is occupied.")
+            try:
+                trashed = _verified_trash_path(record, receipts[record.path.name])
+            except OSError:
+                trashed = None
+            if trashed is None:
+                raise OSError(
+                    f"Photo Cull could not verify {record.path.name} for automatic undo. "
+                    f"Check {TRASH_NAME} and restore the originals to {folder}."
+                )
+            needs_restore = True
+        if not needs_restore:
+            return
+
+        journal = folder / f".photo-cull-{uuid4().hex}.json"
+        transaction = DirectTransaction(journal, files, receipts, restoring=True)
+        try:
+            _write_journal(transaction, expected[1])
+            _restore_direct(transaction, expected)
+        except OSError as error:
+            if _lstat(journal) is not None:
+                raise RecoveryRequired(f"Undo needs recovery. {error}") from error
+            raise

@@ -348,3 +348,65 @@ def test_recovers_legacy_staging_journal(reviewed_folder):
     deletion.recover_folder(folder, identity)
 
     assert files_in(folder) == before
+
+
+def test_undo_restores_both_exact_originals(reviewed_folder, fake_trash):
+    folder, identity, pair = reviewed_folder
+    before = files_in(folder)
+    deleted = deletion.delete_pair(folder, identity, pair, trash=lambda path: trash_file(path, fake_trash))
+
+    deletion.undo_delete(deleted)
+
+    assert files_in(folder) == before
+    assert not list(fake_trash.iterdir())
+
+
+@pytest.mark.parametrize("obstacle", ["occupied", "missing", "unverified"])
+def test_undo_preflights_both_files_before_restoring_either(
+    reviewed_folder, fake_trash, monkeypatch, obstacle
+):
+    folder, identity, pair = reviewed_folder
+    deleted = deletion.delete_pair(folder, identity, pair, trash=lambda path: trash_file(path, fake_trash))
+    raw_in_trash = fake_trash / pair.raw.path.name
+    if obstacle == "occupied":
+        pair.raw.path.write_bytes(b"replacement")
+    elif obstacle == "missing":
+        raw_in_trash.rename(fake_trash / "unavailable")
+    else:
+        monkeypatch.setattr(deletion, "trash_rollback_directory", lambda: None)
+
+    originals, trashed = files_in(folder), files_in(fake_trash)
+    with pytest.raises(OSError, match="occupied|verify"):
+        deletion.undo_delete(deleted)
+
+    assert files_in(folder) == originals
+    assert files_in(fake_trash) == trashed
+
+
+@pytest.mark.parametrize("restore_count", [0, 1])
+def test_reopening_folder_resumes_interrupted_undo(reviewed_folder, fake_trash, monkeypatch, restore_count):
+    folder, identity, pair = reviewed_folder
+    before = files_in(folder)
+    deleted = deletion.delete_pair(folder, identity, pair, trash=lambda path: trash_file(path, fake_trash))
+    restored = 0
+
+    class Interrupted(BaseException):
+        pass
+
+    def interrupt_rename(source, destination):
+        nonlocal restored
+        if source.parent == fake_trash:
+            if restored == restore_count:
+                raise Interrupted()
+            restored += 1
+        rename_exclusive(source, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(deletion, "rename_exclusive", interrupt_rename)
+        with pytest.raises(Interrupted):
+            deletion.undo_delete(deleted)
+
+    deletion.recover_folder(folder, identity)
+
+    assert files_in(folder) == before
+    assert not list(fake_trash.iterdir())

@@ -263,3 +263,44 @@ def test_reopening_folder_checks_pending_recovery(window, tmp_path, monkeypatch)
     assert jpeg.read_bytes() == original_jpeg
     assert (tmp_path / "keep.this.jpg").read_bytes() == b"replacement"
     assert not list(tmp_path.glob(".photo-cull-*.json"))
+
+
+def test_u_restores_only_the_latest_pair_and_selects_it(window, tmp_path, monkeypatch):
+    folder, trash, other = (tmp_path / name for name in ("review", "trash", "other"))
+    for path in (folder, trash, other):
+        path.mkdir()
+    for stem in ("IMG_1", "IMG_2", "IMG_3"):
+        make_pair(folder, stem)
+    make_pair(other, "another")
+
+    def move_to_fake_trash(path):
+        target = trash / path.name
+        rename_exclusive(path, target)
+        return str(target)
+
+    monkeypatch.setattr("photo_cull.deletion.trash_rollback_directory", lambda: trash)
+    monkeypatch.setattr(viewer, "trash_unavailable_reason", lambda _: None)
+    monkeypatch.setattr(
+        viewer, "delete_pair",
+        lambda folder, identity, pair: delete_pair(folder, identity, pair, trash=move_to_fake_trash),
+    )
+    window.open_folder(folder)
+    wait_until(window.delete_button.isEnabled)
+    assert not window.undo_button.isEnabled()
+    window.delete_button.click()
+    wait_until(window.delete_button.isEnabled)
+    window.delete_button.click()
+    wait_until(window.delete_button.isEnabled)
+    assert window.jpeg_label.text().endswith("IMG_3.jpg")
+
+    window.open_folder(other)
+    wait_until(window.delete_button.isEnabled)
+    QTest.keyClick(window, Qt.Key.Key_U)
+    wait_until(lambda: window.jpeg_label.text().endswith("IMG_2.jpg") and window.delete_button.isEnabled())
+
+    assert window.folder_label.text() == str(folder)
+    assert window.raw_label.text().endswith("IMG_2.arw")
+    assert window.position.text() == "1 of 2"
+    assert not window.undo_button.isEnabled()
+    QTest.keyClick(window, Qt.Key.Key_U)
+    assert {path.name for path in trash.iterdir()} == {"IMG_1.jpg", "IMG_1.arw"}
