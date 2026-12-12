@@ -25,10 +25,6 @@ Press **Delete** or click **Move Pair to Trash** to send the JPEG and RAW direct
 
 The automated suite exercises first- and second-move failures, process interruption, concurrent operations, path conflicts, and recovery from journals created by the earlier staging workflow.
 
-## Run the Trash prototype
-
-Launch `photo-cull --trash-check` to create a disposable `Photo Cull test …` folder. Click **Open Test Folder**, select the generated folder, and verify that the JPEG preview appears. Click **Move Test Pair to Trash** or **Move Test Pair to Recycle Bin**, then verify that `sample.jpg` and `sample.dng` appear as separate items. The DNG holds placeholder bytes because the app only decodes the JPEG. To check a specific volume, launch `photo-cull --fixture-parent <writable-directory-on-volume>`.
-
 ## Step 1 verification
 
 | Configuration | Result |
