@@ -98,13 +98,42 @@ def test_navigates_large_folder_and_skips_corrupt_preview(window, tmp_path, monk
     wait_until(lambda: has_preview(window))
     assert window.jpeg_label.text().endswith("IMG_3.jpg")
     QTest.keyClick(window, Qt.Key.Key_Left)
-    assert window.position.text() == "2 of 301"
+    wait_until(lambda: window.position.text() == "2 of 301")
     for _ in range(20):
         QTest.keyClick(window, Qt.Key.Key_Right)
-    wait_until(lambda: has_preview(window))
+    wait_until(lambda: window.position.text() == "22 of 301")
     assert window.position.text() == "22 of 301"
     assert window.jpeg_label.text().endswith("IMG_22.jpg")
     assert window.raw_label.text().endswith("IMG_22.dng")
+
+
+def test_navigation_keeps_current_preview_until_next_is_ready(window, tmp_path, monkeypatch):
+    make_pair(tmp_path, "IMG_1")
+    make_pair(tmp_path, "IMG_2")
+    started, release = Event(), Event()
+
+    def delayed_preview(path, bounds):
+        if path.name == "IMG_2.jpg":
+            started.set()
+            if not release.wait(timeout=5):
+                raise OSError("Timed out waiting for the test to release the preview")
+        return load_preview(path, bounds)
+
+    monkeypatch.setattr(viewer, "load_preview", delayed_preview)
+    monkeypatch.setattr(viewer, "trash_unavailable_reason", lambda _: None)
+    try:
+        window.open_folder(tmp_path)
+        wait_until(window.delete_button.isEnabled)
+        window.next.click()
+        wait_until(started.is_set)
+        assert has_preview(window)
+        assert window.jpeg_label.text().endswith("IMG_1.jpg")
+        assert not window.delete_button.isEnabled()
+    finally:
+        release.set()
+
+    wait_until(window.delete_button.isEnabled)
+    assert window.jpeg_label.text().endswith("IMG_2.jpg")
 
 
 @pytest.mark.parametrize("switch_folder", [False, True])

@@ -268,9 +268,7 @@ class ViewerWindow(QWidget):
         self._preview_ready = False
         scan = self._scan
         pair = self._current_pair()
-        total = len(scan.pairs) if scan is not None else 0
         self._update_controls()
-        self.position.setText(f"{self._index + 1} of {total}" if pair else "")
 
         has_skipped = scan is not None and bool(scan.incomplete or scan.ambiguous)
         self.skipped.setVisible(has_skipped)
@@ -278,14 +276,20 @@ class ViewerWindow(QWidget):
             self.skipped.setText(
                 f"Skipped · {scan.incomplete_count} incomplete, {scan.ambiguous_count} ambiguous"
             )
-        self.jpeg_label.setText(f"JPEG  {pair.jpeg.path.name}" if pair else "")
-        self.raw_label.setText(f"RAW  {pair.raw.path.name}" if pair else "")
         if pair is not None:
-            self.preview.show_message("Loading preview…")
+            if self.preview.text():
+                self.preview.show_message("")
+                self._set_pair_labels(None)
             self._request_preview(pair.jpeg.path)
         else:
+            self._set_pair_labels(None)
             self._preview_request += 1
             self._preview_pool.clear()
+
+    def _set_pair_labels(self, pair: PhotoPair | None) -> None:
+        self.jpeg_label.setText(f"JPEG  {pair.jpeg.path.name}" if pair else "")
+        self.raw_label.setText(f"RAW  {pair.raw.path.name}" if pair else "")
+        self.position.setText(f"{self._index + 1} of {len(self._scan.pairs)}" if pair and self._scan else "")
 
     def _update_controls(self) -> None:
         total = len(self._scan.pairs) if self._scan is not None else 0
@@ -329,6 +333,7 @@ class ViewerWindow(QWidget):
     def _preview_finished(self, request: int, result: QImage | Exception) -> None:
         if request != self._preview_request:
             return
+        self._set_pair_labels(self._current_pair())
         if isinstance(result, Exception):
             self.preview.show_message(f"Could not preview this JPEG.\n{result}")
         else:
