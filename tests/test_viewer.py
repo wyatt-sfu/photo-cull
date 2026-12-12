@@ -250,7 +250,7 @@ def test_u_restores_only_the_latest_pair_and_selects_it(window, tmp_path, monkey
         rename_exclusive(path, target)
         return str(target)
 
-    monkeypatch.setattr("photo_cull.deletion.trash_restore_directory", lambda: trash)
+    monkeypatch.setattr("photo_cull.filesystem.trash_restore_directory", lambda: trash)
     monkeypatch.setattr(viewer, "trash_unavailable_reason", lambda _: None)
     monkeypatch.setattr(
         viewer, "delete_pair",

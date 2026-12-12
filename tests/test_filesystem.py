@@ -42,3 +42,29 @@ def test_qt_unavailable_trash_is_reported(tmp_path, monkeypatch):
     monkeypatch.setattr(filesystem, "QFile", SimpleNamespace(supportsMoveToTrash=lambda: False))
 
     assert "unavailable" in filesystem.trash_unavailable_reason(tmp_path)
+
+
+def test_windows_receipt_lookup_uses_the_selected_volume_and_current_user(tmp_path, monkeypatch):
+    sid = "S-1-5-21-123-456-789-1001"
+    volume = tmp_path / "volume"
+    bin_folder = volume / "$Recycle.Bin" / sid
+    bin_folder.mkdir(parents=True)
+    (bin_folder / "$Rphoto.JPG").touch()
+    (bin_folder / "$Iphoto.JPG").touch()
+    (bin_folder / "$Rother.ARW").touch()
+    windows = tmp_path / "Windows"
+    monkeypatch.setenv("SystemRoot", str(windows))
+    monkeypatch.setattr(
+        filesystem, "QStorageInfo",
+        lambda _: SimpleNamespace(isValid=lambda: True, rootPath=lambda: str(volume)),
+    )
+
+    def whoami(command, **_):
+        assert command == [str(windows / "System32" / "whoami.exe"), "/user", "/fo", "csv", "/nh"]
+        return b'"machine\\\xe9ric","' + sid.encode() + b'"\r\n'
+
+    monkeypatch.setattr(filesystem.subprocess, "check_output", whoami)
+
+    assert list(filesystem.windows_recycle_candidates(volume / "photos" / "photo.jpg")) == [
+        bin_folder / "$Rphoto.JPG"
+    ]

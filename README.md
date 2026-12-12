@@ -1,32 +1,32 @@
-# photo-cull
+# Photo Cull
 
-View and delete JPG/RAW pairs. See [PLAN.md](PLAN.md) for the development plan.
+Browse JPGs and send unwanted JPG/RAW pairs to system Trash.
 
-## Run the viewer
+## Install and run
 
-Create and activate a virtual environment with Python 3.12 or later, then run these commands from the repository root.
+Use Python 3.12 or later. Run the commands from the repository folder.
+
+**macOS and Linux**
 
 ```sh
-python -m pip install -e '.[dev]'
-python -m pytest
-photo-cull
+python3 -m venv .venv
+.venv/bin/python -m pip install -e .
+.venv/bin/photo-cull
 ```
 
-Choose **Open Folder** and use the left and right arrow keys or the **Previous** and **Next** buttons to browse. The viewer shows each JPEG with both filenames. Open the skipped count to see incomplete and ambiguous groups.
+**Windows (PowerShell)**
 
-Press **D** or **Delete**, or click **Move Pair to Trash**, to send the JPEG and RAW directly to system Trash as separate items. On Windows the button is **Move Pair to Recycle Bin**. The macOS app supports the writable local APFS data volume.
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e .
+.\.venv\Scripts\photo-cull.exe
+```
 
-## Recover a pair
+## Use Photo Cull
 
-- **Undo the most recent delete** with **U** or **Undo Delete**. Photo Cull remembers one deletion while the app is open. When the originals can be verified in the local macOS Trash, undo restores both files and returns the viewer to the pair. On Windows and Linux, use the system Recycle Bin or Trash to restore the originals.
-- **After a successful move**, restore the two files individually from Trash or Recycle Bin.
-- **If a move fails**, the app reports the affected filename and refreshes the folder. A file already moved stays in system Trash, where you can restore it manually.
+1. Click **Open Folder** and choose a folder with matching filenames such as `IMG_1234.jpg` and `IMG_1234.arw`.
+2. Use **←** and **→** or **Previous** and **Next** to browse pairs.
+3. Press **D** or **Delete** to move both files to Trash or Recycle Bin.
+4. Press **U** or click **Undo Delete** to restore the last pair while the app is open.
 
-## Step 1 verification
-
-| Configuration | Result |
-| --- | --- |
-| macOS 27.2.1, Apple Silicon, local APFS data volume, Python 3.13, Qt 6.12.1 | The Delete key moved the disposable JPG and RAW directly into Finder Trash as separate files. The U shortcut restored both originals byte-for-byte and selected the restored pair. |
-| macOS native picker and Finder restore | Interactive verification remains pending because desktop accessibility access was unavailable. Automated tests exercised the window's folder-selection handler and the recovery check moved the fixture back from the Trash path. |
-| Separate ExFAT volume | Pending. macOS denied creation of a disposable disk image. |
-| Windows and Linux desktop sessions | Pending. Run the same disposable-folder check in each target desktop session, including a volume or configuration without Trash. |
+On macOS, pair deletion requires a writable folder on the local APFS data volume.

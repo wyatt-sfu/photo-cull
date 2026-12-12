@@ -1,9 +1,12 @@
-"""Native moves used by the pair deletion transaction."""
+"""System Trash paths and native file moves."""
 
+from collections.abc import Iterator
 import ctypes
 import errno
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+import re
+import subprocess
 import sys
 
 from PySide6.QtCore import QFile, QStorageInfo
@@ -13,9 +16,79 @@ TRASH_NAME = "Recycle Bin" if sys.platform == "win32" else "Trash"
 
 
 def trash_restore_directory() -> Path | None:
-    # The local macOS Trash supports a verified rename back to the original folder.
-    # Use the system restore UI elsewhere to preserve the Trash metadata.
     return Path.home() / ".Trash" if sys.platform == "darwin" else None
+
+
+def trash_entry(receipt: str) -> tuple[Path, Path | None] | None:
+    """Return the trashed file and its companion metadata, if any."""
+    if not receipt:
+        return None
+    source = Path(receipt)
+    if not source.is_absolute() or ".." in source.parts:
+        return None
+    parent = source.parent
+    if parent == trash_restore_directory():
+        return source, None
+    if sys.platform == "win32" and (
+        parent.parent.name.casefold() == "$recycle.bin"
+        and re.fullmatch(r"S-1(?:-\d+)+", parent.name, re.IGNORECASE)
+        and source.name.upper().startswith("$R")
+    ):
+        return source, source.with_name("$I" + source.name[2:])
+    if sys.platform == "linux" and parent.name == "files":
+        root = parent.parent
+        data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+        user_id = str(os.getuid())
+        if (
+            root == data_home / "Trash"
+            or root.name == f".Trash-{user_id}"
+            or (root.name == user_id and root.parent.name == ".Trash")
+        ):
+            return source, root / "info" / (source.name + ".trashinfo")
+    return None
+
+
+def windows_recycle_candidates(original: Path) -> Iterator[Path]:
+    """Find entries on the original volume when Qt returns an empty receipt."""
+    storage = QStorageInfo(str(original.parent))
+    if not storage.isValid() or not storage.rootPath():
+        return
+    try:
+        whoami = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "whoami.exe"
+        output = subprocess.check_output(
+            [str(whoami), "/user", "/fo", "csv", "/nh"],
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            timeout=5,
+        )
+        sid = re.search(rb',\s*"(S-1(?:-\d+)+)"\s*$', output)
+        if sid is None:
+            return
+        directory = Path(storage.rootPath()) / "$Recycle.Bin" / sid[1].decode("ascii")
+        for entry in directory.iterdir():
+            if entry.name.upper().startswith("$R") and entry.suffix.lower() == original.suffix.lower():
+                yield entry
+    except (OSError, subprocess.SubprocessError):
+        return
+
+
+def windows_recycle_original(metadata: Path) -> PureWindowsPath | None:
+    """Read the original path from a version 1 or 2 Recycle Bin record."""
+    try:
+        with metadata.open("rb") as record:
+            data = record.read(65566)
+        version = int.from_bytes(data[:8], "little")
+        if version == 1 and len(data) >= 24:
+            path = data[24:544]
+        elif version == 2 and len(data) >= 28:
+            length = 2 * int.from_bytes(data[24:28], "little")
+            if not 0 < length <= len(data) - 28:
+                return None
+            path = data[28:28 + length]
+        else:
+            return None
+        return PureWindowsPath(path.decode("utf-16-le").split("\0", 1)[0])
+    except (OSError, UnicodeError):
+        return None
 
 
 def rename_exclusive(source: Path, destination: Path) -> None:

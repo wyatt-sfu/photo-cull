@@ -1,6 +1,10 @@
+from pathlib import PureWindowsPath
+from struct import pack
+from types import SimpleNamespace
+
 import pytest
 
-from photo_cull import deletion
+from photo_cull import deletion, filesystem
 from photo_cull.filesystem import rename_exclusive
 from photo_cull.scanner import scan_folder
 
@@ -13,7 +17,7 @@ def pair_and_trash(tmp_path, monkeypatch):
     for name in ('photo.jpg', 'photo.arw', 'photo.xmp'):
         (folder / name).write_bytes(name.encode())
     pair, = scan_folder(folder).pairs
-    monkeypatch.setattr(deletion, 'trash_restore_directory', lambda: trash)
+    monkeypatch.setattr(filesystem, 'trash_restore_directory', lambda: trash)
     return pair, trash
 
 
@@ -99,3 +103,69 @@ def test_undo_checks_both_files_before_restoring(pair_and_trash, obstacle):
     assert (trash / 'photo.jpg').read_bytes() == b'photo.jpg'
     if obstacle == 'occupied':
         assert pair.raw.path.read_bytes() == b'replacement'
+
+
+@pytest.mark.parametrize('location', ['home', 'mount', 'shared'])
+def test_linux_undo_restores_files_and_removes_only_their_trash_metadata(
+    pair_and_trash, tmp_path, monkeypatch, location
+):
+    pair, _ = pair_and_trash
+    monkeypatch.setattr(filesystem, 'sys', SimpleNamespace(platform='linux'))
+    monkeypatch.setattr(filesystem.os, 'getuid', lambda: 1000, raising=False)
+    monkeypatch.setenv('XDG_DATA_HOME', str(tmp_path / 'data'))
+    # Simulate Linux Trash paths on hosts that lack the Linux rename syscall.
+    monkeypatch.setattr(deletion, 'rename_exclusive', lambda source, destination: source.rename(destination))
+    roots = {
+        'home': tmp_path / 'data' / 'Trash',
+        'mount': tmp_path / '.Trash-1000',
+        'shared': tmp_path / '.Trash' / '1000',
+    }
+    files = roots[location] / 'files'
+    info = roots[location] / 'info'
+    files.mkdir(parents=True)
+    info.mkdir()
+    (info / 'other.trashinfo').write_text('unrelated')
+
+    def trash(path):
+        target = files / f'{path.stem}-2{path.suffix}'
+        path.rename(target)
+        (info / (target.name + '.trashinfo')).write_text(f'[Trash Info]\nPath={path}\n')
+        return str(target)
+
+    deleted = deletion.delete_pair(pair, trash=trash)
+    assert deleted.can_undo
+    deletion.undo_delete(deleted)
+
+    assert pair.jpeg.path.read_bytes() == b'photo.jpg'
+    assert pair.raw.path.read_bytes() == b'photo.arw'
+    assert not list(files.iterdir())
+    assert {p.name for p in info.iterdir()} == {'other.trashinfo'}
+
+
+@pytest.mark.parametrize('reports_path', [True, False])
+def test_windows_undo_recovers_exact_recycled_files(pair_and_trash, tmp_path, monkeypatch, reports_path):
+    pair, _ = pair_and_trash
+    platform = SimpleNamespace(platform='win32')
+    monkeypatch.setattr(deletion, 'sys', platform)
+    monkeypatch.setattr(filesystem, 'sys', platform)
+    bin_folder = tmp_path / '$Recycle.Bin' / 'S-1-5-21-123-456-789-1001'
+    bin_folder.mkdir(parents=True)
+    monkeypatch.setattr(deletion, 'windows_recycle_candidates', lambda _: bin_folder.glob('$R*'))
+    (bin_folder / '$Iother.jpg').write_bytes(b'unrelated')
+    (bin_folder / '$Rother.jpg').write_bytes(b'unrelated')
+
+    def recycle(path):
+        target = bin_folder / ('$R123abc' + path.suffix)
+        original = (str(PureWindowsPath(path)) + '\0').encode('utf-16-le')
+        metadata = pack('<QQQI', 2, path.stat().st_size, 0, len(original) // 2) + original
+        (bin_folder / ('$I123abc' + path.suffix)).write_bytes(metadata)
+        path.rename(target)
+        return str(target) if reports_path else ''
+
+    deleted = deletion.delete_pair(pair, trash=recycle)
+    assert deleted.can_undo
+    deletion.undo_delete(deleted)
+
+    assert pair.jpeg.path.read_bytes() == b'photo.jpg'
+    assert pair.raw.path.read_bytes() == b'photo.arw'
+    assert {p.name for p in bin_folder.iterdir()} == {'$Iother.jpg', '$Rother.jpg'}
