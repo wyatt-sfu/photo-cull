@@ -194,7 +194,7 @@ def test_delete_key_button_and_repeat_keep_selection_in_sync(window, tmp_path, m
     monkeypatch.setattr(viewer, "trash_unavailable_reason", lambda _: None)
     monkeypatch.setattr(
         viewer, "delete_pair",
-        lambda folder, identity, pair: delete_pair(folder, identity, pair, trash=move_to_fake_trash),
+        lambda pair: delete_pair(pair, trash=move_to_fake_trash),
     )
     try:
         window.open_folder(folder)
@@ -228,43 +228,6 @@ def test_delete_key_button_and_repeat_keep_selection_in_sync(window, tmp_path, m
     assert moved == ["IMG_2", "IMG_3", "IMG_1"]
 
 
-def test_reopening_folder_checks_pending_recovery(window, tmp_path, monkeypatch):
-    make_pair(tmp_path, "photo")
-    jpeg = tmp_path / "photo.jpg"
-    original_jpeg = jpeg.read_bytes()
-
-    trash = tmp_path.parent / f"{tmp_path.name}-trash"
-    trash.mkdir()
-
-    def conflict(path):
-        if path == jpeg:
-            target = trash / path.name
-            rename_exclusive(path, target)
-            return str(target)
-        jpeg.write_bytes(b"replacement")
-        raise OSError("Trash unavailable")
-
-    monkeypatch.setattr("photo_cull.deletion.trash_rollback_directory", lambda: trash)
-    monkeypatch.setattr(viewer, "trash_unavailable_reason", lambda _: None)
-    monkeypatch.setattr(
-        viewer, "delete_pair",
-        lambda folder, identity, pair: delete_pair(folder, identity, pair, trash=conflict),
-    )
-    window.open_folder(tmp_path)
-    wait_until(window.delete_button.isEnabled)
-    window.delete_button.click()
-    wait_until(lambda: "Trash unavailable" in window.status.text())
-    assert not window.delete_button.isEnabled()
-    assert jpeg.read_bytes() == b"replacement"
-
-    jpeg.rename(tmp_path / "keep.this.jpg")
-    window.open_folder(tmp_path)
-    wait_until(window.delete_button.isEnabled)
-    assert jpeg.read_bytes() == original_jpeg
-    assert (tmp_path / "keep.this.jpg").read_bytes() == b"replacement"
-    assert not list(tmp_path.glob(".photo-cull-*.json"))
-
-
 def test_u_restores_only_the_latest_pair_and_selects_it(window, tmp_path, monkeypatch):
     folder, trash, other = (tmp_path / name for name in ("review", "trash", "other"))
     for path in (folder, trash, other):
@@ -278,11 +241,11 @@ def test_u_restores_only_the_latest_pair_and_selects_it(window, tmp_path, monkey
         rename_exclusive(path, target)
         return str(target)
 
-    monkeypatch.setattr("photo_cull.deletion.trash_rollback_directory", lambda: trash)
+    monkeypatch.setattr("photo_cull.deletion.trash_restore_directory", lambda: trash)
     monkeypatch.setattr(viewer, "trash_unavailable_reason", lambda _: None)
     monkeypatch.setattr(
         viewer, "delete_pair",
-        lambda folder, identity, pair: delete_pair(folder, identity, pair, trash=move_to_fake_trash),
+        lambda pair: delete_pair(pair, trash=move_to_fake_trash),
     )
     window.open_folder(folder)
     wait_until(window.delete_button.isEnabled)

@@ -20,16 +20,13 @@ Press **Delete** or click **Move Pair to Trash** to send the JPEG and RAW direct
 
 - **Undo the most recent delete** with **U** or **Undo Delete**. Photo Cull remembers one deletion while the app is open. When the originals can be verified in the local macOS Trash, undo restores both files and returns the viewer to the pair. On Windows and Linux, use the system Recycle Bin or Trash to restore the originals.
 - **After a successful move**, restore the two files individually from Trash or Recycle Bin.
-- **After an interruption or partial failure**, reopen the photo folder. Photo Cull can restore a moved file automatically when it can verify the file in the local macOS Trash and the original path is clear. If manual recovery is needed, restore the indicated file using the system Trash or Recycle Bin, then reopen the photo folder. If a replacement occupies the original path, move it aside before restoring the original.
-- **For pairs moved with an earlier version**, look for the `Photo Cull …` folder in Trash. Recovery journals from that version still work.
-
-The automated suite exercises first- and second-move failures, process interruption, concurrent operations, path conflicts, and recovery from journals created by the earlier staging workflow.
+- **If a move fails**, the app reports the affected filename and refreshes the folder. A file already moved stays in system Trash, where you can restore it manually.
 
 ## Step 1 verification
 
 | Configuration | Result |
 | --- | --- |
-| macOS 27.2.1, Apple Silicon, local APFS data volume, Python 3.13, Qt 6.12.1 | The Delete key moved the disposable JPG and RAW directly into Finder Trash as separate files. The U shortcut restored both originals byte-for-byte and selected the restored pair. A real failure on the second move returned the JPG to its original path. |
+| macOS 27.2.1, Apple Silicon, local APFS data volume, Python 3.13, Qt 6.12.1 | The Delete key moved the disposable JPG and RAW directly into Finder Trash as separate files. The U shortcut restored both originals byte-for-byte and selected the restored pair. |
 | macOS native picker and Finder restore | Interactive verification remains pending because desktop accessibility access was unavailable. Automated tests exercised the window's folder-selection handler and the recovery check moved the fixture back from the Trash path. |
 | Separate ExFAT volume | Pending. macOS denied creation of a disposable disk image. |
 | Windows and Linux desktop sessions | Pending. Run the same disposable-folder check in each target desktop session, including a volume or configuration without Trash. |
